@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LC79 AI HYBRID PRO MAX</title>
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+<style>
+*{margin:0;padding:0;box-sizing:border-box;font-family:'Segoe UI'}
+body{background:#000;overflow:hidden;height:100vh}
+
+.game-view{position:fixed;width:100%;height:100%}
+iframe{width:100%;height:100%;border:none}
+
+.tool-wrapper{
+position:fixed;
+top:25%;left:50%;
+transform:translateX(-50%);
+z-index:9999;
+display:flex;
+align-items:center;
+cursor:grab;
+touch-action:none;
+user-select:none;
+}
+
+.robot-img{width:80px}
+
+.content-box{
+background:rgba(7,15,30,0.95);
+padding:15px 25px;
+border-radius:15px;
+color:#fff;
+margin-left:-10px;
+min-width:260px;
+}
+
+.line-predict{font-size:18px;font-weight:bold;color:#00f2fe}
+.line-pattern{font-size:13px;color:#fbbf24}
+.line-trend{font-size:11px;color:#22c55e}
+.line-conf{font-size:12px;color:#a5f3fc}
+
+.res-tai{color:#ff4d4d}
+.res-xiu{color:#3b82f6}
+
+.analyzing{color:yellow;animation:blink 1s infinite}
+@keyframes blink{0%{opacity:1}50%{opacity:.3}100%{opacity:1}}
+</style>
+</head>
+
+<body>
+
+<div class="game-view">
+<iframe src="https://lc79b.bet/"></iframe>
+</div>
+
+<div class="tool-wrapper" id="dragTool">
+<img src="https://i.postimg.cc/rwkZQhxp/Robot.gif" class="robot-img">
+<div class="content-box">
+<div class="line-predict" id="val_p">ĐANG KẾT NỐI...</div>
+<div class="line-trend" id="val_trend">...</div>
+<div class="line-pattern" id="val_pat">...</div>
+<div class="line-conf" id="val_c">...</div>
+</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+
+<script>
+
+// ===== STATE =====
+let lastId=0,lastPrediction=null,isAnalyzing=false;
+let winLossHistory=[],bias=0;
+
+// ===== HASH =====
+function getHashVal(id,p){
+let s=id+""+p;
+let h1=CryptoJS.MD5(s).toString();
+let h2=CryptoJS.SHA256(s).toString();
+return (parseInt(h1.substr(0,8),16)+parseInt(h2.substr(0,8),16))%100;
+}
+
+// ===== TREND =====
+function analyzeTrend(h){
+if(h.length<10) return "Đang phân tích...";
+let t=h.slice(0,10).filter(x=>x=="Tài").length;
+if(t>=8) return "📈 TÀI MẠNH";
+if(t<=2) return "📉 XỈU MẠNH";
+return "⚖️ SIDEWAY";
+}
+
+// ===== PATTERN =====
+function scanPattern(h){
+let res={T:0,X:0,name:"Tự do"};
+if(h.length<6) return res;
+
+let last=h[0],opp=last=="Tài"?"Xỉu":"Tài";
+
+if(h[0]==h[1]&&h[1]==h[2]){
+res.name="Bệt"; res[last=="Tài"?"T":"X"]=10;
+}else if(h[0]!=h[1]&&h[1]!=h[2]&&h[2]!=h[3]){
+res.name="1-1"; res[opp=="Tài"?"T":"X"]=9;
+}
+
+return res;
+}
+
+// ===== ML =====
+let w = JSON.parse(localStorage.getItem("ml_w")) || [0,0,0,0,0,0];
+let lr=0.01;
+
+function sigmoid(x){return 1/(1+Math.exp(-x));}
+
+function getF(h,p){
+return [h[0]=="Tài"?1:0,h[1]=="Tài"?1:0,h[2]=="Tài"?1:0,p[0]/18,p[1]/18,p[2]/18];
+}
+
+function predML(f){
+let z=0; for(let i=0;i<6;i++) z+=w[i]*f[i];
+return sigmoid(z);
+}
+
+function trainML(f,y){
+let p=predML(f),e=y-p;
+for(let i=0;i<6;i++) w[i]+=lr*e*f[i];
+localStorage.setItem("ml_w",JSON.stringify(w));
+}
+
+// ===== NN =====
+let W1 = JSON.parse(localStorage.getItem("W1")) || Array.from({length:6},()=>Array(6).fill(0).map(()=>Math.random()*0.2-0.1));
+let W2 = JSON.parse(localStorage.getItem("W2")) || Array(6).fill(0).map(()=>Math.random()*0.2-0.1);
+
+function forward(x){
+let h=[];
+for(let i=0;i<6;i++){
+let s=0; for(let j=0;j<6;j++) s+=W1[i][j]*x[j];
+h[i]=sigmoid(s);
+}
+let o=0; for(let i=0;i<6;i++) o+=W2[i]*h[i];
+return {h,y:sigmoid(o)};
+}
+
+function trainNN(x,y){
+let {h,y:out}=forward(x);
+let e=y-out;
+
+for(let i=0;i<6;i++) W2[i]+=lr*e*h[i];
+
+for(let i=0;i<6;i++){
+for(let j=0;j<6;j++){
+W1[i][j]+=lr*e*W2[i]*h[i]*(1-h[i])*x[j];
+}}
+
+localStorage.setItem("W1",JSON.stringify(W1));
+localStorage.setItem("W2",JSON.stringify(W2));
+}
+
+// ===== MAIN =====
+async function updateAI(){
+
+if(isAnalyzing) return;
+
+try{
+
+let proxy="https://api.allorigins.win/get?url=";
+let api="https://wtxmd52.tele68.com/v1/txmd5/sessions?cp=R";
+
+let r=await fetch(proxy+encodeURIComponent(api+"&t="+Date.now()));
+let j=await r.json();
+let data=JSON.parse(j.contents);
+
+if(!data.list) return;
+
+let top=data.list[0];
+if(top.id===lastId) return;
+
+isAnalyzing=true;
+
+// ===== DELAY 5s =====
+document.getElementById("val_p").innerHTML="<span class='analyzing'>ĐANG PHÂN TÍCH...</span>";
+await new Promise(r=>setTimeout(r,5000));
+
+let history=data.list.map(i=>["Tài","Cái"].includes(i.resultTruyenThong)?"Tài":"Xỉu");
+let points=data.list.map(i=>i.point);
+
+// TRAIN
+if(history.length>5){
+let f=getF(history,points);
+let y=history[0]=="Tài"?1:0;
+trainML(f,y);
+trainNN(f,y);
+}
+
+// BIAS
+if(lastPrediction){
+winLossHistory.push(history[0]==lastPrediction?1:0);
+if(winLossHistory.length>20) winLossHistory.shift();
+}
+let lose=winLossHistory.slice(-5).filter(x=>x==0).length;
+if(lose>=3) bias-=10; else bias+=5;
+bias=Math.max(-20,Math.min(20,bias));
+
+// SCORE
+let scoreT=0,scoreX=0;
+
+let pat=scanPattern(history);
+scoreT+=pat.T*3; scoreX+=pat.X*3;
+
+let f=getF(history,points);
+let ml=predML(f);
+let nn=forward(f).y;
+
+scoreT+=ml*25;
+scoreX+=(1-ml)*25;
+
+scoreT+=nn*35;
+scoreX+=(1-nn)*35;
+
+let hVal=getHashVal(top.id+1,points[0]);
+if(hVal>50) scoreT+=5; else scoreX+=5;
+
+scoreT+=bias;
+scoreX-=bias;
+
+// FINAL
+let pred=scoreT>scoreX?"Tài":"Xỉu";
+let conf=Math.min(99,60+Math.abs(scoreT-scoreX));
+
+lastPrediction=pred;
+lastId=top.id;
+
+// UI
+document.getElementById("val_p").innerHTML=
+`Dự đoán #${top.id+1}: <span class="${pred=="Tài"?"res-tai":"res-xiu"}">${pred}</span>`;
+document.getElementById("val_trend").innerText=analyzeTrend(history);
+document.getElementById("val_pat").innerText="Hybrid AI (ML + NN + Pattern)";
+document.getElementById("val_c").innerText=
+`AI: ${conf}% | ML: ${(ml*100).toFixed(1)}% | NN: ${(nn*100).toFixed(1)}%`;
+
+isAnalyzing=false;
+
+}catch(e){isAnalyzing=false;}
+}
+
+setInterval(updateAI,3000);
+updateAI();
+
+// ===== DRAG ROBOT =====
+const tool=document.getElementById("dragTool");
+let isDrag=false,ox,oy;
+
+tool.addEventListener("mousedown",e=>{
+isDrag=true;
+ox=e.clientX-tool.offsetLeft;
+oy=e.clientY-tool.offsetTop;
+tool.style.cursor="grabbing";
+});
+
+document.addEventListener("mousemove",e=>{
+if(!isDrag) return;
+let x=e.clientX-ox;
+let y=e.clientY-oy;
+
+let maxX=window.innerWidth-tool.offsetWidth;
+let maxY=window.innerHeight-tool.offsetHeight;
+
+tool.style.left=Math.max(0,Math.min(x,maxX))+"px";
+tool.style.top=Math.max(0,Math.min(y,maxY))+"px";
+tool.style.transform="none";
+});
+
+document.addEventListener("mouseup",()=>{
+isDrag=false;
+tool.style.cursor="grab";
+});
+
+tool.addEventListener("touchstart",e=>{
+isDrag=true;
+ox=e.touches[0].clientX-tool.offsetLeft;
+oy=e.touches[0].clientY-tool.offsetTop;
+});
+
+document.addEventListener("touchmove",e=>{
+if(!isDrag) return;
+let x=e.touches[0].clientX-ox;
+let y=e.touches[0].clientY-oy;
+
+let maxX=window.innerWidth-tool.offsetWidth;
+let maxY=window.innerHeight-tool.offsetHeight;
+
+tool.style.left=Math.max(0,Math.min(x,maxX))+"px";
+tool.style.top=Math.max(0,Math.min(y,maxY))+"px";
+tool.style.transform="none";
+
+e.preventDefault();
+},{passive:false});
+
+document.addEventListener("touchend",()=>isDrag=false);
+
+</script>
+
+</body>
+</html>
